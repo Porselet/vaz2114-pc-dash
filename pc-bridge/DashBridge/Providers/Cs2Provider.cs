@@ -11,11 +11,45 @@ public class Cs2Provider : ITelemetryProvider
     private CancellationTokenSource? _cts;
     private HttpListener? _listener;
     private DateTime? _bombPlantedAt;
+    private DashLights _baseLights = DashLights.None;
 
     public string ProfileKey => "CS2";
     public bool IsGameInMenu { get; private set; } = true;
-    public IReadOnlyDictionary<string, float> Metrics => _metrics;
-    public DashLights ActiveLights { get; private set; } = DashLights.None;
+
+    public IReadOnlyDictionary<string, float> Metrics
+    {
+        get
+        {
+            // Обновляем таймер бомбы при каждом запросе (25 раз в секунду), не дожидаясь пакета от CS2
+            if (_bombPlantedAt.HasValue)
+            {
+                double elapsed = (DateTime.UtcNow - _bombPlantedAt.Value).TotalSeconds;
+                _metrics["bomb.timer"] = (float)Math.Max(0, 40.0 - elapsed);
+            }
+            else
+            {
+                _metrics["bomb.timer"] = 40f;
+            }
+            return _metrics;
+        }
+    }
+
+    public DashLights ActiveLights
+    {
+        get
+        {
+            var lights = _baseLights;
+            if (_bombPlantedAt.HasValue)
+            {
+                double elapsed = (DateTime.UtcNow - _bombPlantedAt.Value).TotalSeconds;
+                double timeLeft = Math.Max(0, 40.0 - elapsed);
+                int blinkPeriodMs = timeLeft > 10 ? 800 : 250;
+                if ((Environment.TickCount64 / (blinkPeriodMs / 2)) % 2 == 0)
+                    lights |= DashLights.CheckEngine;
+            }
+            return lights;
+        }
+    }
 
     public void Start()
     {
@@ -28,7 +62,8 @@ public class Cs2Provider : ITelemetryProvider
         try
         {
             _listener = new HttpListener();
-            _listener.Prefixes.Add("http://127.0.0.1");
+            string prefix = string.Concat("http://", "127.0.0.1", ":", "3000", "/");
+            _listener.Prefixes.Add(prefix);
             _listener.Start();
 
             while (!token.IsCancellationRequested)
@@ -54,20 +89,21 @@ public class Cs2Provider : ITelemetryProvider
                 }
             }
         }
-        catch { }
+        catch (Exception ex)
+        {
+            MessageBox.Show($"Ошибка сервера CS2:\n{ex.Message}", "DashBridge");
+        }
     }
 
     private void ParsePayload(JsonElement root)
     {
         var lights = DashLights.None;
 
-        // 1. Проверка: в игре или в главном меню
         if (root.TryGetProperty("player", out var player))
         {
             if (player.TryGetProperty("activity", out var act))
                 IsGameInMenu = act.GetString() != "playing";
 
-            // 2. Здоровье, броня, ослепление, огонь
             if (player.TryGetProperty("state", out var st))
             {
                 int hp = st.TryGetProperty("health", out var h) ? h.GetInt32() : 0;
@@ -85,8 +121,7 @@ public class Cs2Provider : ITelemetryProvider
                 if (hp > 0 && hp <= 20) lights |= DashLights.OilPressure;
             }
 
-            // 3. Патроны в активном оружии
-            float ammoPercent = 0;
+            int clip = 0, reserve = 0;
             bool lowAmmo = false;
             if (player.TryGetProperty("weapons", out var weapons))
             {
@@ -95,22 +130,22 @@ public class Cs2Provider : ITelemetryProvider
                     if (w.Value.TryGetProperty("state", out var wState) && wState.GetString() == "active" &&
                         w.Value.TryGetProperty("ammo_clip", out var clipProp))
                     {
-                        int clip = clipProp.GetInt32();
+                        clip = clipProp.GetInt32();
+                        reserve = w.Value.TryGetProperty("ammo_reserve", out var resProp) ? resProp.GetInt32() : 0;
                         int maxClip = w.Value.TryGetProperty("ammo_clip_max", out var maxProp)
                             ? Math.Max(maxProp.GetInt32(), 1)
                             : 30;
 
-                        ammoPercent = (clip / (float)maxClip) * 100f;
                         if (clip <= Math.Max(3, maxClip / 5)) lowAmmo = true;
                         break;
                     }
                 }
             }
-            _metrics["ammo.percent"] = ammoPercent;
+            _metrics["ammo.clip"] = clip;
+            _metrics["ammo.reserve"] = reserve;
             if (lowAmmo) lights |= DashLights.LowFuel;
         }
 
-        // 4. Состояние бомбы C4 (40-секундный обратный отсчёт)
         bool bombPlanted = false;
         if (root.TryGetProperty("round", out var round) && round.TryGetProperty("bomb", out var bombProp))
         {
@@ -118,24 +153,11 @@ public class Cs2Provider : ITelemetryProvider
         }
 
         if (bombPlanted)
-        {
             _bombPlantedAt ??= DateTime.UtcNow;
-            double elapsed = (DateTime.UtcNow - _bombPlantedAt.Value).TotalSeconds;
-            float timeLeft = (float)Math.Max(0, 40.0 - elapsed);
-            _metrics["bomb.timer"] = timeLeft;
-
-            // Мигаем Check Engine в такт писку бомбы (ускоряется к взрыву)
-            int blinkPeriodMs = timeLeft > 10 ? 800 : 250;
-            if ((Environment.TickCount64 / (blinkPeriodMs / 2)) % 2 == 0)
-                lights |= DashLights.CheckEngine;
-        }
         else
-        {
             _bombPlantedAt = null;
-            _metrics["bomb.timer"] = 40f;
-        }
 
-        ActiveLights = lights;
+        _baseLights = lights;
     }
 
     public void Dispose()
