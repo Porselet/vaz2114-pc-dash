@@ -1,0 +1,41 @@
+# Windows / OS
+Thumbs.db
+.DS_Store
+
+# IDE & Editors
+.vs/
+.vscode/*
+!.vscode/settings.json
+!.vscode/tasks.json
+!.vscode/launch.json
+!.vscode/extensions.json
+*.suo
+*.user
+*.userosscache
+*.sln.docstates
+
+# C# / .NET (pc-bridge)
+[Bb]in/
+[Oo]bj/
+[Ll]og/
+[Ll]ogs/
+*.nupkg
+*.snupkg
+
+# PlatformIO / Arduino (firmware-test-wemos)
+.pio/
+.pioenvs/
+.piolibdeps/
+
+# STM32CubeIDE / Embedded C (firmware-stm32)
+Debug/
+Release/
+*.elf
+*.hex
+*.map
+*.list
+*.d
+*.o
+
+# Временные файлы
+tree.txt
